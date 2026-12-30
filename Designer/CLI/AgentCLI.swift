@@ -91,7 +91,7 @@ enum AgentCLI {
         Command(name: "brief", tool: "set_brief", words: ["document", "text"], summary: "Write the design brief"),
         Command(name: "check", tool: "check_design", words: ["document", "ids"], summary: "Find cut-off text, low contrast, misalignment…"),
         Command(name: "stress", tool: "stress_test", words: ["document", "id"], summary: "Try long text, dark mode, narrow screens…"),
-        Command(name: "code", tool: "get_code", words: ["document", "id"], summary: "A layer as React or SwiftUI"),
+        Command(name: "code", tool: "get_code", words: ["document", "id"], summary: "A layer as React, Svelte or SwiftUI"),
         Command(name: "compare", tool: "compare_with_screenshot", words: ["document", "id", "src"], summary: "Compare with a picture of the built screen"),
         Command(name: "code-sync", tool: "code_sync", words: ["document", "action"], summary: "What changed since design and code agreed"),
         Command(name: "versions", tool: "versions", words: ["document", "action", "id"], summary: "List, save or restore versions"),
@@ -125,7 +125,7 @@ enum AgentCLI {
     /// Words people and agents try first, and the command that does it.
     private static let meant = ["add": "create", "draw": "create", "insert": "create", "edit": "update", "set": "update", "remove": "delete", "rm": "delete",
                                 "ls": "list", "show": "open", "read": "info", "get": "info", "render": "screenshot", "image": "screenshot", "preview": "screenshot",
-                                "search": "find", "lint": "check", "layers": "tree", "react": "code", "swiftui": "code", "tokens": "variables", "docs": "guide"]
+                                "search": "find", "lint": "check", "layers": "tree", "react": "code", "svelte": "code", "swiftui": "code", "tokens": "variables", "docs": "guide"]
 
     static func unknown(_ word: String) -> String {
         let key = plain(word)

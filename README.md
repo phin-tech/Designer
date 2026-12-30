@@ -59,7 +59,7 @@ This is an early release. Expect rough edges, and please [open an issue](https:/
 
 - Import Figma `.fig` files as editable designs, along with SVG, PDF and images
 - Export PNG, JPG, HEIC, TIFF, PDF and SVG
-- Get a layer as React with CSS, or as SwiftUI
+- Get a layer as React with CSS, Svelte 5, or SwiftUI
 
 **Your files**
 
@@ -232,7 +232,7 @@ flowchart LR
 | [`Designer/Canvas`](Designer/Canvas) | The canvas view, drawing tools, snapping |
 | [`Designer/Render`](Designer/Render) | Quartz and Metal rendering |
 | [`Designer/Agent`](Designer/Agent) | MCP server, relay, tools, drafts, merging, checks |
-| [`Designer/Code`](Designer/Code) | React and SwiftUI output, design tokens, screenshot comparison |
+| [`Designer/Code`](Designer/Code) | React, Svelte 5 and SwiftUI output, design tokens, screenshot comparison |
 | [`Designer/Import`](Designer/Import), [`Export`](Designer/Export) | Figma and SVG import, image, PDF and SVG export |
 | [`Designer/Present`](Designer/Present) | Prototype playback |
 | [`Designer/UI`](Designer/UI) | Panels, inspector, settings |

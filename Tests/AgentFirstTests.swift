@@ -476,6 +476,113 @@ struct AgentFirstTests {
         #expect(!list.contains("title-2"), "layers that look the same share a class")
         let swift = try await d.call("get_code", ["id": d.id("Sign in"), "framework": "swiftui"])
         #expect(swift.contains("VStack(alignment: .leading, spacing: Metrics.spaceM)") && swift.contains("Color.surface") && swift.contains("Button()"))
+        let svelte = try await d.call("get_code", ["id": d.id("Sign in"), "framework": "svelte"])
+        #expect(svelte.contains("<script lang=\"ts\">") && svelte.contains("import Button from \"@/components/button\";"))
+        #expect(svelte.contains("<Button") && svelte.contains("class=") && !svelte.contains("className"))
+        #expect(svelte.contains("<style>") && svelte.contains("var(--surface)") && svelte.contains("gap: var(--space-m)"))
+        #expect(svelte.contains("Save &#123;50%&#125; &amp; go"))
+    }
+
+    @Test func svelteExportsRunesAndVariants() async throws {
+        let d = Desk()
+        try await d.build(["type": "component", "name": "Icon", "width": 16, "height": 16, "fill": "#000000"])
+        try await d.build(["type": "component", "name": "Card", "width": 240, "height": 80, "fill": "#FFFFFF",
+                           "autoLayout": ["direction": "row", "gap": 8, "padding": 16],
+                           "children": [
+                               ["type": "instance", "name": "Lead", "component": d.id("Icon")],
+                               ["type": "text", "name": "Title", "text": "Hello", "fontSize": 16, "color": "#111111"]
+                           ]])
+        let cardID = d["Card"]!.id
+        let leadID = d["Lead"]!.id
+        let titleID = d["Title"]!.id
+        d.user { doc in
+            Components.createProperty(.boolean, name: "Show Icon", owner: cardID, bindingLayer: leadID, in: &doc)
+            Components.createProperty(.text, name: "Label", owner: cardID, bindingLayer: titleID, in: &doc)
+            Components.createProperty(.instanceSwap, name: "Icon Slot", owner: cardID, bindingLayer: leadID, in: &doc)
+        }
+        let svelte = try await d.call("get_code", ["id": d.id("Card"), "framework": "svelte"])
+        #expect(svelte.contains("import type { Snippet } from \"svelte\";"), "\(svelte)")
+        #expect(svelte.contains("showIcon?: boolean;") && svelte.contains("label?: string;") && svelte.contains("iconSlot?: Snippet;"), "\(svelte)")
+        #expect(svelte.contains("= $props();"), "\(svelte)")
+        #expect(svelte.contains("{#if showIcon}") && svelte.contains("{@render iconSlot?.()}") && svelte.contains("{label}"), "\(svelte)")
+
+        // Tier 2: variant set produces union types, data attributes, and diffed override CSS.
+        try await d.build(["type": "component", "name": "Badge", "width": 80, "height": 28, "fill": "#EEEEEE",
+                           "autoLayout": ["direction": "row", "padding": 8],
+                           "children": [["type": "text", "name": "Label", "text": "New", "fontSize": 12, "color": "#111111"]]])
+        var setID = UUID()
+        d.user { doc in
+            let small = d["Badge"]!.id
+            setID = Components.combineAsVariants([small], in: &doc, pageIndex: 0)!
+            _ = Components.cloneVariant(small, in: &doc, pageIndex: 0)
+            let variants = Components.variants(of: setID, in: doc)
+            Components.renameVariantProperty(setID, from: "Property 1", to: "Size", in: &doc)
+            Components.setVariantValue(variants[0], "Size", to: "Small", in: &doc)
+            Components.setVariantValue(variants[1], "Size", to: "Large", in: &doc)
+            doc.nodes[variants[1]]?.fills = [Paint(RGBA(hex: "3366FF")!)]
+            doc.nodes[variants[1]]?.autoLayout?.paddingTop = 16
+            doc.nodes[variants[1]]?.autoLayout?.paddingBottom = 16
+            doc.nodes[variants[1]]?.autoLayout?.paddingLeft = 16
+            doc.nodes[variants[1]]?.autoLayout?.paddingRight = 16
+        }
+        let badgeSvelte = try await d.call("get_code", ["id": .string(setID.uuidString), "framework": "svelte"])
+        #expect(badgeSvelte.contains("size?: \"Small\" | \"Large\";"), "\(badgeSvelte)")
+        #expect(badgeSvelte.contains("let { size = \"Small\" }: Props = $props();"), "\(badgeSvelte)")
+        #expect(badgeSvelte.contains("data-size={size}"), "\(badgeSvelte)")
+        #expect(badgeSvelte.contains(".badge[data-size=\"Large\"]"), "\(badgeSvelte)")
+        #expect(badgeSvelte.contains("padding: 16px"), "\(badgeSvelte)")
+        #expect(badgeSvelte.contains("background: #3366ff"), "\(badgeSvelte)")
+
+        // Hidden boolean-bound layer still emits {#if ...}, and removed fill resets to transparent.
+        d.user { doc in
+            doc.nodes[leadID]?.isVisible = false
+            let variants = Components.variants(of: setID, in: doc)
+            doc.nodes[variants[1]]?.fills = []
+        }
+        let cardHidden = try await d.call("get_code", ["id": d.id("Card"), "framework": "svelte"])
+        #expect(cardHidden.contains("showIcon = false") && cardHidden.contains("{#if showIcon}"), "\(cardHidden)")
+        let badgeTransparent = try await d.call("get_code", ["id": .string(setID.uuidString), "framework": "svelte"])
+        #expect(badgeTransparent.contains("background: transparent"), "\(badgeTransparent)")
+
+        // Unbound layer hidden in a variant emits display: none.
+        d.user { doc in
+            let variants = Components.variants(of: setID, in: doc)
+            if let labelChild = doc.nodes[variants[1]]?.childIDs.first {
+                doc.nodes[labelChild]?.isVisible = false
+            }
+        }
+        let badgeHiddenChild = try await d.call("get_code", ["id": .string(setID.uuidString), "framework": "svelte"])
+        #expect(badgeHiddenChild.contains("display: none;"), "\(badgeHiddenChild)")
+
+        // Multi-axis variant set scopes selectors by all axes to prevent bleed-through.
+        var multiSetID = UUID()
+        d.user { doc in
+            let v0 = Components.variants(of: setID, in: doc)[0]
+            multiSetID = setID
+            Components.addVariantProperty(setID, in: &doc)
+            Components.renameVariantProperty(setID, from: "Property 2", to: "Tone", in: &doc)
+            let v1 = Components.variants(of: setID, in: doc)[1]
+            Components.setVariantValue(v0, "Tone", to: "Neutral", in: &doc)
+            Components.setVariantValue(v1, "Tone", to: "Accent", in: &doc)
+        }
+        let multiSvelte = try await d.call("get_code", ["id": .string(multiSetID.uuidString), "framework": "svelte"])
+        #expect(multiSvelte.contains("tone?: \"Neutral\" | \"Accent\";"), "\(multiSvelte)")
+        #expect(multiSvelte.contains("[data-size=\"Large\"][data-tone=\"Accent\"]"), "\(multiSvelte)")
+
+        // Duplicate sibling names and reserved prop names are disambiguated cleanly.
+        try await d.build(["type": "component", "name": "Dup", "width": 120, "height": 40,
+                           "autoLayout": ["direction": "row", "gap": 4],
+                           "children": [
+                               ["type": "text", "name": "Item", "text": "A", "fontSize": 14, "color": "#111111"],
+                               ["type": "text", "name": "Item", "text": "B", "fontSize": 14, "color": "#111111"]
+                           ]])
+        let dupID = d["Dup"]!.id
+        d.user { doc in
+            Components.createProperty(.text, name: "class", owner: dupID, bindingLayer: doc.nodes[dupID]?.childIDs[0], in: &doc)
+            Components.createProperty(.text, name: "eval", owner: dupID, bindingLayer: doc.nodes[dupID]?.childIDs[1], in: &doc)
+        }
+        let dupSvelte = try await d.call("get_code", ["id": .string(dupID.uuidString), "framework": "svelte"])
+        #expect(dupSvelte.contains("classProp?: string;") && dupSvelte.contains("evalProp?: string;"), "\(dupSvelte)")
     }
 
     @Test func comparisonFindsWhatDiffers() async throws {
