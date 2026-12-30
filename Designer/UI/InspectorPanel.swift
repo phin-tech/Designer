@@ -56,6 +56,9 @@ struct InspectorPanel: View {
                     if nodes.allSatisfy({ $0.isPathBased }) { MarkerSection(editor: editor, nodes: nodes) }
                     EffectsSection(editor: editor, nodes: nodes)
                     ExportSection(editor: editor, nodes: nodes)
+                    if nodes.count == 1 {
+                        CodeSection(editor: editor, node: nodes[0])
+                    }
                 }
             }
             .padding(.bottom, DS.xxl)

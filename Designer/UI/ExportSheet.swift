@@ -351,7 +351,7 @@ private struct FileRow: View {
 }
 
 /// A segmented control whose selection is a raised thumb that slides between options.
-private struct SlidingPicker<Value: Hashable>: View {
+struct SlidingPicker<Value: Hashable>: View {
     let options: [(Value, String)]
     @Binding var selection: Value
     @Namespace private var ns

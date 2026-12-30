@@ -277,8 +277,8 @@ enum AgentTools {
 
             // MARK: Code
             tool("get_code", "Get code",
-                 "A layer as React with CSS, or as SwiftUI: a starting point with the exact values. Components linked to source (edit_component describe) come out as uses of that source, variables and styles as the names variables export gives them.",
-                 ["id": ["type": "string", "description": "Defaults to the user's selection."], "framework": ["type": "string", "enum": ["react", "swiftui"]]], readOnly: true),
+                 "A layer as React with CSS, Svelte 5, or SwiftUI: a starting point with the exact values. Components linked to source (edit_component describe) come out as uses of that source, variables and styles as the names variables export gives them.",
+                 ["id": ["type": "string", "description": "Defaults to the user's selection."], "framework": ["type": "string", "enum": ["react", "svelte", "swiftui"]]], readOnly: true),
             tool("compare_with_screenshot", "Compare with the running app",
                  "Lays a screenshot of the built screen over the design and lists where they differ, largest first, with the layer each is about and a side-by-side picture. The screenshot should show the same content as the frame.",
                  [

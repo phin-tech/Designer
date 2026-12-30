@@ -223,7 +223,7 @@ extension AgentHandlers {
 
     func getCode(_ args: AgentArguments) throws -> Drawing {
         let id = try nodes(args, key: "id", refs: refs())[0], doc = doc
-        guard let framework = CodeGenerator.Framework(rawValue: args.optionalString("framework")?.lowercased() ?? "react") else { throw AgentError("framework must be react or swiftui.") }
+        guard let framework = CodeGenerator.Framework(rawValue: args.optionalString("framework")?.lowercased() ?? "react") else { throw AgentError("framework must be react, svelte or swiftui.") }
         return {
             let made = try CodeGenerator.generate(id, in: doc, as: framework)
             var out: [JSONValue] = [.text(made.code)]

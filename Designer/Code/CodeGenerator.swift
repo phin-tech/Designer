@@ -1,15 +1,21 @@
 import CoreGraphics
 import Foundation
 
-/// Turns layers into code to start from: SwiftUI, or React with a stylesheet. Components linked to
-/// source are used rather than rebuilt, and variables and styles come out under the names
+/// Turns layers into code to start from: SwiftUI, React with a stylesheet, or Svelte 5. Components
+/// linked to source are used rather than rebuilt, and variables and styles come out under the names
 /// `DesignTokens` exports them with.
 nonisolated struct CodeGenerator {
-    enum Framework: String, CaseIterable { case react, swiftui }
+    enum Framework: String, CaseIterable { case react, svelte, swiftui }
 
     let doc: DesignDocument
     /// Linked components used, for imports.
     private var imports: [String: String] = [:]
+    /// Type-only imports (e.g. `Snippet` from `svelte`).
+    private var typeImports: Set<String> = []
+    /// Component properties bound by layers while emitting a Svelte main component or variant set.
+    private var propVars: [UUID: String] = [:]
+    private var rootClassOverride: String?
+    private var isVariantSetExport = false
     private(set) var notes: [String] = []
     private var classes: [String: Int] = [:]
     private var css: [String] = []
@@ -18,13 +24,15 @@ nonisolated struct CodeGenerator {
     static func generate(_ id: UUID, in doc: DesignDocument, as framework: Framework) throws -> (code: String, css: String?, notes: [String]) {
         guard let n = doc.nodes[id] else { throw AgentError("That layer is gone.") }
         var g = CodeGenerator(doc: doc)
-        let name = g.typeName(n)
+        let name = Self.typeName(n)
         switch framework {
         case .react:
             let body = g.jsx(id, parent: nil, indent: 2)
             let imports = g.imports.sorted { $0.key < $1.key }.map { "import { \($0.key) } from \"\($0.value)\";\n" }.joined()
             let code = "\(imports)import \"./\(name).css\";\n\nexport function \(name)() {\n  return (\n\(body)\n  );\n}\n"
             return (code, g.css.joined(separator: "\n"), g.notes)
+        case .svelte:
+            return (g.svelteFile(id, node: n), nil, g.notes)
         case .swiftui:
             let body = g.swift(id, parent: nil, indent: 2)
             let used = g.imports.isEmpty ? "" : "// Uses " + g.imports.sorted { $0.key < $1.key }.map { "\($0.key) (\($0.value))" }.joined(separator: ", ") + "\n"
@@ -36,8 +44,12 @@ nonisolated struct CodeGenerator {
 
     // MARK: Shared
 
-    private func typeName(_ n: Node) -> String {
-        let words = n.name.split { !$0.isLetter && !$0.isNumber }.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+    static func typeName(_ n: Node) -> String {
+        typeName(n.name)
+    }
+
+    static func typeName(_ raw: String) -> String {
+        let words = raw.split { !$0.isLetter && !$0.isNumber }.map { $0.prefix(1).uppercased() + $0.dropFirst() }
         let s = words.joined().filter(\.isASCII)
         return s.isEmpty || s.first!.isNumber ? "Design" + s : s
     }
@@ -57,7 +69,7 @@ nonisolated struct CodeGenerator {
             let value = p.kind == .instanceSwap ? UUID(uuidString: p.value).flatMap { doc.nodes[$0]?.name } ?? p.value : p.value
             settings.append((p.name, p.kind, value))
         }
-        return (link, link.symbol ?? typeName(set.flatMap { doc.nodes[$0] } ?? m), settings)
+        return (link, link.symbol ?? Self.typeName(set.flatMap { doc.nodes[$0] } ?? m), settings)
     }
 
     /// Artwork: something drawn, with no text or layout in it.
@@ -88,9 +100,9 @@ nonisolated struct CodeGenerator {
     // MARK: React
 
     /// Layers that look the same share a class.
-    private mutating func write(_ rules: [(String, String)], for n: Node) -> String {
+    private mutating func write(_ rules: [(String, String)], for n: Node, path: String? = nil) -> String {
         let body = rules.map { "  \($0.0): \($0.1);\n" }.joined()
-        let key = n.name + "\n" + body
+        let key = (isVariantSetExport, path).0 ? "\(path ?? "")\n\(n.name)\n\(body)" : n.name + "\n" + body
         if let known = written[key] { return known }
         let name = className(n)
         written[key] = name
@@ -282,6 +294,393 @@ nonisolated struct CodeGenerator {
             if kids.isEmpty { return "\(space)<div className=\"\(name)\" />" }
             return "\(space)<div className=\"\(name)\">\n" + kids.map { jsx($0.id, parent: n, indent: indent + 1) }.joined(separator: "\n") + "\n\(space)</div>"
         }
+    }
+
+    // MARK: Svelte 5
+
+    private static func escapeAttr(_ s: String) -> String {
+        escape(s).replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    private static func escapeCSSString(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "<", with: "\\3c ")
+            .replacingOccurrences(of: "\r", with: "\\d ")
+            .replacingOccurrences(of: "\n", with: "\\a ")
+    }
+
+    private func tsIdent(_ raw: String) -> String {
+        let base = DesignTokens.swiftName(raw).trimmingCharacters(in: ["`"])
+        let reserved: Set<String> = [
+            "arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default",
+            "delete", "do", "else", "enum", "eval", "export", "extends", "false", "finally", "for", "function",
+            "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "package",
+            "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true",
+            "try", "typeof", "var", "void", "while", "with", "yield"
+        ]
+        return reserved.contains(base) ? "\(base)Prop" : base
+    }
+
+    private func uniqueIdent(_ raw: String, used: inout Set<String>) -> String {
+        let base = tsIdent(raw)
+        if used.insert(base).inserted { return base }
+        var n = 2
+        while !used.insert("\(base)\(n)").inserted { n += 1 }
+        return "\(base)\(n)"
+    }
+
+    private func tsStringLiteral(_ s: String) -> String {
+        JSONValue.string(s).compactString.replacingOccurrences(of: "</", with: "<\\/")
+    }
+
+    private func svelteChildren(of n: Node) -> [Node] {
+        n.childIDs.compactMap { doc.nodes[$0] }.filter { kid in
+            if kid.isVisible { return true }
+            if let boundID = kid.boundProps?[PropertyBinding.visible.rawValue], propVars[boundID] != nil {
+                return true
+            }
+            return false
+        }
+    }
+
+    private func svelteChildEntries(of n: Node, parentPath: String) -> [(node: Node, path: String)] {
+        var counts: [String: Int] = [:]
+        return svelteChildren(of: n).map { kid in
+            let safeName = kid.name.replacingOccurrences(of: "\u{1F}", with: " ")
+            let index = counts[safeName, default: 0]
+            counts[safeName] = index + 1
+            let segment = index == 0 ? safeName : "\(safeName)#\(index)"
+            let path = parentPath.isEmpty ? segment : "\(parentPath)\u{1F}\(segment)"
+            return (kid, path)
+        }
+    }
+
+    private static let artworkStrippedProperties: Set<String> = [
+        "background", "border-radius", "box-shadow", "transform", "opacity", "filter", "border", "overflow", "mix-blend-mode"
+    ]
+
+    private static let placementProperties: Set<String> = ["position", "left", "top", "flex", "align-self"]
+
+    private static func cssResetValue(for property: String) -> String? {
+        switch property {
+        case "background": return "transparent"
+        case "box-shadow", "text-shadow", "transform", "filter", "backdrop-filter", "max-width", "max-height", "text-decoration": return "none"
+        case "padding", "gap", "border-radius": return "0"
+        case "opacity", "flex-shrink": return "1"
+        case "mix-blend-mode", "letter-spacing", "line-height", "font-style": return "normal"
+        case "overflow": return "visible"
+        case "flex": return "0 1 auto"
+        case "align-self", "width", "height", "min-width", "min-height", "left", "top": return "auto"
+        case "justify-content": return "flex-start"
+        case "flex-wrap": return "nowrap"
+        case "position": return "static"
+        case "text-align": return "left"
+        case "font-family": return "inherit"
+        default:
+            if property.hasPrefix("border") { return "none" }
+            return nil
+        }
+    }
+
+    private mutating func svelteFile(_ id: UUID, node n: Node) -> String {
+        var interfaceLines: [String] = []
+        var destructureEntries: [String] = []
+        var rootDataAttrs: [(attr: String, ident: String)] = []
+        var propAttrNames: [String: String] = [:]
+        var usedIdents: Set<String> = []
+        var usedAttrs: Set<String> = []
+        var variantSetID: UUID?
+        var rootID = id
+        var propOwnerID: UUID?
+
+        if n.isVariantSet {
+            let variants = Components.variants(of: id, in: doc)
+            if let defaultID = variants.first, let defaultNode = doc.nodes[defaultID] {
+                variantSetID = id
+                isVariantSetExport = true
+                rootID = defaultID
+                propOwnerID = id
+                rootClassOverride = n.name
+                let defaults = defaultNode.variantValues ?? [:]
+                for propName in Components.variantPropertyNames(of: id, in: doc) {
+                    let values = Components.values(of: propName, in: id, doc: doc)
+                    guard !values.isEmpty else { continue }
+                    let ident = uniqueIdent(propName, used: &usedIdents)
+                    var attr = "data-\(DesignTokens.cssName(propName))"
+                    if !usedAttrs.insert(attr).inserted {
+                        var suffix = 2
+                        while !usedAttrs.insert("\(attr)-\(suffix)").inserted { suffix += 1 }
+                        attr = "\(attr)-\(suffix)"
+                    }
+                    let union = values.map { tsStringLiteral($0) }.joined(separator: " | ")
+                    let fallback = defaults[propName] ?? values[0]
+                    interfaceLines.append("    \(ident)?: \(union);")
+                    destructureEntries.append("\(ident) = \(tsStringLiteral(fallback))")
+                    rootDataAttrs.append((attr, ident))
+                    propAttrNames[propName] = attr
+                }
+            }
+        } else if n.isMainComponent {
+            propOwnerID = Components.propertyOwner(ofMain: id, in: doc)
+        }
+
+        if let ownerID = propOwnerID {
+            let props = doc.nodes[ownerID]?.componentProps ?? []
+            for prop in props {
+                let ident = uniqueIdent(prop.name, used: &usedIdents)
+                propVars[prop.id] = ident
+                let defaultValue = Components.defaultValue(of: prop, owner: ownerID, doc: doc)
+                switch prop.kind {
+                case .boolean:
+                    let fallback = defaultValue == "true" ? "true" : "false"
+                    interfaceLines.append("    \(ident)?: boolean;")
+                    destructureEntries.append("\(ident) = \(fallback)")
+                case .text:
+                    interfaceLines.append("    \(ident)?: string;")
+                    destructureEntries.append("\(ident) = \(tsStringLiteral(defaultValue))")
+                case .instanceSwap:
+                    typeImports.insert("Snippet")
+                    interfaceLines.append("    \(ident)?: Snippet;")
+                    destructureEntries.append(ident)
+                }
+            }
+        }
+
+        var pathToClass: [String: String] = [:]
+        var rootClass: String?
+        let body = svelteNode(rootID, parent: nil, indent: 0, path: "", rootAttrs: rootDataAttrs, rootClass: &rootClass, pathToClass: &pathToClass)
+
+        if let setID = variantSetID, let baseClass = rootClass {
+            svelteAppendVariantCSS(setID: setID, defaultID: rootID, baseClass: baseClass, propAttrNames: propAttrNames, pathToClass: pathToClass)
+        }
+
+        var scriptLines: [String] = []
+        if !typeImports.isEmpty {
+            let types = typeImports.sorted().joined(separator: ", ")
+            scriptLines.append("  import type { \(types) } from \"svelte\";")
+        }
+        for (symbol, path) in imports.sorted(by: { $0.key < $1.key }) {
+            scriptLines.append("  import \(symbol) from \(tsStringLiteral(path));")
+        }
+        if !interfaceLines.isEmpty {
+            if !scriptLines.isEmpty { scriptLines.append("") }
+            scriptLines.append("  interface Props {")
+            scriptLines += interfaceLines
+            scriptLines.append("  }")
+            scriptLines.append("")
+            scriptLines.append("  let { \(destructureEntries.joined(separator: ", ")) }: Props = $props();")
+        }
+
+        var sections: [String] = []
+        if !scriptLines.isEmpty {
+            sections.append("<script lang=\"ts\">\n\(scriptLines.joined(separator: "\n"))\n</script>")
+        }
+        sections.append(body)
+        if !css.isEmpty {
+            sections.append("<style>\n\(css.joined(separator: "\n"))\n</style>")
+        }
+        return sections.joined(separator: "\n\n") + "\n"
+    }
+
+    private mutating func svelteNode(
+        _ id: UUID,
+        parent: Node?,
+        indent: Int,
+        path: String,
+        rootAttrs: [(attr: String, ident: String)],
+        rootClass: inout String?,
+        pathToClass: inout [String: String]
+    ) -> String {
+        guard let n = doc.nodes[id] else { return "" }
+        let space = pad(indent)
+        let extraAttrs = rootAttrs.map { " \($0.attr)={\($0.ident)}" }.joined()
+        let boundVisible = n.boundProps?[PropertyBinding.visible.rawValue].flatMap { propVars[$0] }
+        let boundText = n.boundProps?[PropertyBinding.text.rawValue].flatMap { propVars[$0] }
+        let boundSwap = n.boundProps?[PropertyBinding.component.rawValue].flatMap { propVars[$0] }
+        let innerIndent = boundVisible == nil ? indent : indent + 1
+        let innerSpace = pad(innerIndent)
+
+        func wrapVisible(_ markup: String) -> String {
+            guard let cond = boundVisible else { return markup }
+            return "\(space){#if \(cond)}\n\(markup)\n\(space){/if}"
+        }
+
+        var nodeRules = rules(n, parent: parent)
+
+        if let swapVar = boundSwap {
+            let place = nodeRules.filter { Self.placementProperties.contains($0.0) }
+            if place.isEmpty && extraAttrs.isEmpty {
+                return wrapVisible("\(innerSpace){@render \(swapVar)?.()}")
+            }
+            let name = write(place, for: n, path: path)
+            if parent == nil { rootClass = name }
+            pathToClass[path] = name
+            return wrapVisible("\(innerSpace)<div class=\"\(name)\"\(extraAttrs)>{@render \(swapVar)?.()}</div>")
+        }
+
+        if let code = linked(n) {
+            imports[code.symbol] = code.link.path
+            let props = code.settings.map { p -> String in
+                let key = tsIdent(p.name)
+                if p.kind == .boolean { return p.value == "true" ? key : "\(key)={false}" }
+                return p.kind == nil ? "\(key)=\"\(Self.escapeAttr(p.value))\"" : "\(key)={\(tsStringLiteral(p.value))}"
+            }
+            let place = nodeRules.filter { Self.placementProperties.contains($0.0) }
+            let use = "<\(code.symbol)\(props.isEmpty ? "" : " " + props.joined(separator: " ")) />"
+            if place.isEmpty && extraAttrs.isEmpty { return wrapVisible(innerSpace + use) }
+            let name = write(place, for: n, path: path)
+            if parent == nil { rootClass = name }
+            pathToClass[path] = name
+            return wrapVisible("\(innerSpace)<div class=\"\(name)\"\(extraAttrs)>\(use)</div>")
+        }
+
+        if isArtwork(n) {
+            nodeRules = nodeRules.filter { !Self.artworkStrippedProperties.contains($0.0) }
+            if parent == nil { nodeRules.insert(("display", "inline-block"), at: 0) }
+            let svg = SVGExporter.svg(ids: [id], document: doc).replacingOccurrences(of: #"<\?xml[^>]*\?>\s*"#, with: "", options: .regularExpression)
+            var classNode = n
+            if parent == nil, let override = rootClassOverride { classNode.name = override }
+            let name = write(nodeRules, for: classNode, path: path)
+            if parent == nil { rootClass = name }
+            pathToClass[path] = name
+            if svg.utf8.count <= 6000 {
+                return wrapVisible("\(innerSpace)<span class=\"\(name)\"\(extraAttrs) aria-hidden=\"true\">{@html \(tsStringLiteral(svg.trimmingCharacters(in: .whitespacesAndNewlines)))}</span>")
+            }
+            note("\"\(n.name)\" is detailed artwork: export it as SVG and point the img at it.")
+            return wrapVisible("\(innerSpace)<img class=\"\(name)\"\(extraAttrs) src=\"\(name).svg\" alt=\"\(Self.escapeAttr(n.name))\" />")
+        }
+
+        var classNode = n
+        if parent == nil, let override = rootClassOverride { classNode.name = override }
+        let name = write(nodeRules, for: classNode, path: path)
+        if parent == nil { rootClass = name }
+        pathToClass[path] = name
+
+        switch n.kind {
+        case .text:
+            let size = n.textStyle?.fontSize ?? 16
+            let tag = size >= 28 ? "h1" : size >= 20 ? "h2" : "p"
+            if let textVar = boundText {
+                return wrapVisible("\(innerSpace)<\(tag) class=\"\(name)\"\(extraAttrs)>{\(textVar)}</\(tag)>")
+            }
+            let text = shown(n)
+            guard let runs = n.textRuns, runs.count > 1 else {
+                return wrapVisible("\(innerSpace)<\(tag) class=\"\(name)\"\(extraAttrs)>\(Self.escape(text))</\(tag)>")
+            }
+            let u = text as NSString
+            var at = 0, parts = ""
+            for r in runs where at < u.length {
+                let piece = Self.escape(u.substring(with: NSRange(location: at, length: min(r.length, u.length - at))))
+                at += r.length
+                var style: [String] = []
+                if let c = r.style.color { style.append("color: \(c.css.lowercased())") }
+                if let w = r.style.weight { style.append("font-weight: \(w)") }
+                if let s = r.style.fontSize { style.append("font-size: \(f(s))px") }
+                if r.style.italic == true { style.append("font-style: italic") }
+                if r.style.underline == true { style.append("text-decoration: underline") }
+                parts += style.isEmpty ? piece : "<span style=\"\(style.joined(separator: "; "))\">\(piece)</span>"
+            }
+            return wrapVisible("\(innerSpace)<\(tag) class=\"\(name)\"\(extraAttrs)>\(parts)</\(tag)>")
+        case .image:
+            note("Pictures point at files named after their layers: export them, or use the real sources.")
+            return wrapVisible("\(innerSpace)<img class=\"\(name)\"\(extraAttrs) src=\"\(name).png\" alt=\"\(Self.escapeAttr(n.name))\" />")
+        default:
+            let entries = svelteChildEntries(of: n, parentPath: path)
+            if entries.isEmpty { return wrapVisible("\(innerSpace)<div class=\"\(name)\"\(extraAttrs)></div>") }
+            var noRoot: String?
+            let childMarkup = entries.map { entry in
+                svelteNode(entry.node.id, parent: n, indent: innerIndent + 1, path: entry.path, rootAttrs: [], rootClass: &noRoot, pathToClass: &pathToClass)
+            }.joined(separator: "\n")
+            return wrapVisible("\(innerSpace)<div class=\"\(name)\"\(extraAttrs)>\n\(childMarkup)\n\(innerSpace)</div>")
+        }
+    }
+
+    private mutating func collectRulesByPath(_ id: UUID, parent: Node?, path: String, into map: inout [String: [(String, String)]]) {
+        guard let n = doc.nodes[id] else { return }
+        var nodeRules = rules(n, parent: parent)
+        let boundSwap = n.boundProps?[PropertyBinding.component.rawValue].flatMap { propVars[$0] }
+        if boundSwap != nil || linked(n) != nil {
+            map[path] = nodeRules.filter { Self.placementProperties.contains($0.0) }
+            return
+        }
+        if isArtwork(n) {
+            nodeRules = nodeRules.filter { !Self.artworkStrippedProperties.contains($0.0) }
+            if parent == nil { nodeRules.insert(("display", "inline-block"), at: 0) }
+            map[path] = nodeRules
+            return
+        }
+        map[path] = nodeRules
+        if n.kind == .text || n.kind == .image { return }
+        for entry in svelteChildEntries(of: n, parentPath: path) {
+            collectRulesByPath(entry.node.id, parent: n, path: entry.path, into: &map)
+        }
+    }
+
+    private mutating func svelteAppendVariantCSS(
+        setID: UUID,
+        defaultID: UUID,
+        baseClass: String,
+        propAttrNames: [String: String],
+        pathToClass: [String: String]
+    ) {
+        let variants = Components.variants(of: setID, in: doc)
+        guard variants.count > 1, let defaultNode = doc.nodes[defaultID] else { return }
+        let propOrder = Components.variantPropertyNames(of: setID, in: doc)
+        let defaultValues = defaultNode.variantValues ?? [:]
+
+        var scratch = CodeGenerator(doc: doc)
+        scratch.propVars = propVars
+        var baseMap: [String: [(String, String)]] = [:]
+        scratch.collectRulesByPath(defaultID, parent: nil, path: "", into: &baseMap)
+
+        var emittedBlocks = Set<String>()
+        for variantID in variants.dropFirst() {
+            guard let variantNode = doc.nodes[variantID] else { continue }
+            let vals = variantNode.variantValues ?? [:]
+            // On multi-axis sets, scope by every axis so overrides never bleed across axes.
+            let axes: [(String, String)] = propOrder.count > 1
+                ? propOrder.compactMap { prop in vals[prop].map { (prop, $0) } }
+                : propOrder.compactMap { prop in
+                    guard let v = vals[prop], v != defaultValues[prop] else { return nil }
+                    return (prop, v)
+                }
+            guard !axes.isEmpty else { continue }
+            let attrSelector = axes.map { prop, value in
+                let attr = propAttrNames[prop] ?? "data-\(DesignTokens.cssName(prop))"
+                return "[\(attr)=\"\(Self.escapeCSSString(value))\"]"
+            }.joined()
+
+            var variantMap: [String: [(String, String)]] = [:]
+            scratch.collectRulesByPath(variantID, parent: nil, path: "", into: &variantMap)
+
+            for (path, vRules) in variantMap.sorted(by: { $0.key < $1.key }) {
+                guard let bRules = baseMap[path], let targetClass = pathToClass[path] else { continue }
+                let baseDict = Dictionary(bRules, uniquingKeysWith: { _, last in last })
+                let variantDict = Dictionary(vRules, uniquingKeysWith: { _, last in last })
+                var changed = vRules.filter { baseDict[$0.0] != $0.1 }
+                for (prop, _) in bRules where variantDict[prop] == nil {
+                    if let reset = Self.cssResetValue(for: prop) {
+                        changed.append((prop, reset))
+                    }
+                }
+                guard !changed.isEmpty else { continue }
+                let selector = path.isEmpty ? ".\(baseClass)\(attrSelector)" : ".\(baseClass)\(attrSelector) .\(targetClass)"
+                let body = changed.map { "  \($0.0): \($0.1);\n" }.joined()
+                let block = "\(selector) {\n\(body)}"
+                if emittedBlocks.insert(block).inserted {
+                    css.append(block)
+                }
+            }
+            for path in baseMap.keys.sorted() where variantMap[path] == nil {
+                guard !path.isEmpty, let targetClass = pathToClass[path] else { continue }
+                let block = ".\(baseClass)\(attrSelector) .\(targetClass) {\n  display: none;\n}"
+                if emittedBlocks.insert(block).inserted {
+                    css.append(block)
+                }
+            }
+        }
+        for n in scratch.notes { note(n) }
     }
 
     // MARK: SwiftUI

@@ -44,7 +44,7 @@ extension AgentGuide {
     designer script "Login" @edit.js            # many edits in one step
     designer undo "Login"                       # your own last step
     designer export "Login" 1A2B3C4D --format svg -o icon.svg
-    designer code "Login" 1A2B3C4D --framework swiftui
+    designer code "Login" 1A2B3C4D --framework svelte  # react, svelte or swiftui
     designer compare "Login" 1A2B3C4D @shot.png # the built screen against the design
     ```
 
